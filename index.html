@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Семиотика игры</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; touch-action: none;
+         -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  #stage { position: relative; perspective: 3200px; }
+  #book { position: relative; }
+  .slot, .leaf { position: absolute; top: 0; height: 100%; }
+  .pg { position: absolute; inset: 0; background-size: 200% 100%; background-repeat: no-repeat; pointer-events: none; }
+  .slot { background: transparent; }
+  .slot.filled { background: #fff; }
+  .leaf { transform-style: preserve-3d; z-index: 5; }
+  .face { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; background: #fff; overflow: hidden; }
+  .face.back { transform: rotateY(180deg); }
+  .face::after, .slot::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+  /* gentle gutter shading */
+  #book.spread .slot.l.filled::after { background: linear-gradient(to left, rgba(0,0,0,.10), rgba(0,0,0,0) 6%); }
+  #book.spread .slot.r.filled::after { background: linear-gradient(to right, rgba(0,0,0,.10), rgba(0,0,0,0) 6%); }
+  .shade { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: #000; }
+  .hit { position: absolute; top: 0; bottom: 0; width: 50%; z-index: 10; cursor: pointer; }
+  .hit.prev { left: 0; } .hit.next { right: 0; }
+  .hit.off { cursor: default; }
+  #stage { z-index: 11; pointer-events: none; }
+  #book { transition: opacity .18s; }
+  .hot { position: absolute; pointer-events: auto; cursor: pointer; border-radius: 3px; }
+  .hot:hover { box-shadow: 0 0 0 1px rgba(0,0,0,.55); background: rgba(255,255,255,.25); }
+  #go { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%) scale(.75); transform-origin: 50% 100%; z-index: 12;
+        width: 5.5em; padding: 2px 4px; font: 16px/1.2 -apple-system, system-ui, sans-serif; text-align: center;
+        color: #8a8a8a; background: transparent; border: 0; outline: none; border-radius: 0; -moz-appearance: textfield; }
+  #go::-webkit-outer-spin-button, #go::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  #go::placeholder { color: #555; }
+  #go:focus { color: #ddd; border-bottom-color: #777; }
+  .slot { transition: opacity .3s; }
+  .sch { position: absolute; pointer-events: none; z-index: 2; }
+  .sch svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: hidden; }
+  .slot { overflow: hidden; }
+  .pgbox { position: absolute; top: 0; background: #fff; overflow: hidden; }
+  .flapo { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; z-index: 7; pointer-events: none;
+           filter: drop-shadow(0 0 6px rgba(0,0,0,.28)); }
+  .flapi { position: absolute; left: 0; top: 0; width: 0; height: 0; overflow: visible; }
+  .fstrip { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; z-index: 4; opacity: 0;
+            background: linear-gradient(to right, rgba(0,0,0,.55), rgba(0,0,0,.18) 35%, rgba(0,0,0,0)); }
+  .flapi .fstrip { background: linear-gradient(to right, rgba(0,0,0,.28), rgba(255,255,255,.12) 18%, rgba(0,0,0,.06) 60%, rgba(0,0,0,0)); }
+  /* paper: a cream sheet with fine grain, multiplied over everything printed on the page (schemes included) */
+  .paper { position: absolute; inset: 0; pointer-events: none; z-index: 4; mix-blend-mode: multiply;
+           background: url(c/paper-r.jpg) 0 0 / 100% 100% no-repeat; }
+  .paper.l { background-image: url(c/paper-l.jpg); }
+  .slot, .pgbox, .sch { isolation: isolate; }      /* each sheet's grain shades only that sheet */
+  .sch { overflow: hidden; }
+  .sch .paper { inset: auto; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="book">
+    <div class="slot l"></div>
+    <div class="slot r"></div>
+  </div>
+</div>
+<div class="hit prev"></div>
+<div class="hit next"></div>
+<input id="go" type="text" inputmode="numeric" autocomplete="off" aria-label="Перейти к странице">
+<script src="a/data.js"></script>
+<script src="a/anim.js"></script>
+<script>
+(() => {
+  const BOOK = 870;           // printed pages
+  const N = BOOK + 4;         // + front cover, inside front, inside back, back cover
+  const COVER = '#F1A3C5';
+  const HOT = {"14":[[72.27,45.97,3.08,1.44,166],[61.98,47.45,3.65,1.44,178],[65.27,47.45,3.57,1.44,246],[68.83,47.45,3.47,1.44,268],[66.48,41.42,3.24,1.44,192],[68.64,36.0,3.24,1.44,192],[71.52,36.0,3.55,1.44,202],[80.48,57.62,3.08,1.44,120],[83.2,57.62,2.94,1.44,138],[85.79,57.62,3.47,1.44,442],[80.71,58.66,3.57,1.44,418],[78.37,61.56,2.71,1.44,46],[64.65,74.32,3.59,1.44,232],[63.81,31.18,3.02,1.44,58],[66.47,31.18,3.08,1.44,120],[69.19,31.18,3.07,1.44,158],[63.81,32.66,3.06,1.44,302],[66.51,32.66,3.07,1.44,312],[69.22,32.66,3.04,1.44,320],[65.29,34.14,2.94,1.44,340],[67.88,34.14,3.07,1.44,352],[70.6,34.14,3.59,1.44,398],[71.92,68.09,3.02,1.44,58],[74.58,68.09,3.06,1.44,82],[77.28,68.09,3.07,1.44,94],[79.99,68.09,3.04,1.44,108],[82.68,68.09,3.65,1.44,178],[71.92,69.56,2.71,1.44,278],[74.27,69.56,3.55,1.44,380],[77.65,69.56,3.58,1.44,390],[92.19,44.8,2.94,1.44,138],[94.89,44.8,3.08,1.44,328],[84.08,51.9,3.6,1.44,430],[40.83,86.9,3.6,1.44,430]],"15":[[22.04,41.92,3.08,1.44,358],[19.2,48.54,3.02,1.44,58],[9.27,62.43,3.58,1.44,222],[12.49,62.43,3.59,1.44,232],[7.97,72.21,3.55,1.44,202],[50.95,5.44,3.6,1.44,254],[7.05,54.75,3.65,1.44,178],[10.35,54.75,3.06,1.44,302],[13.04,54.75,3.07,1.44,312],[7.05,56.23,3.02,1.44,290],[9.75,56.23,3.65,1.44,364],[24.62,61.18,3.08,1.44,120],[27.32,61.18,3.24,1.44,374],[16.51,79.52,3.06,1.44,82]],"460":[[30.55,32.77,2.71,1.44,462],[32.36,34.25,3.06,1.44,486],[35.47,34.25,3.07,1.44,504],[38.71,34.25,3.08,1.44,532],[42.31,34.25,3.07,1.44,554],[32.36,35.72,3.08,1.44,562],[35.9,35.72,3.55,1.44,590],[39.45,35.72,3.06,1.44,642],[42.56,35.72,3.58,1.44,732],[30.01,37.77,2.71,1.44,618],[33.22,37.77,3.04,1.44,664],[41.78,29.47,2.94,1.44,684],[38.09,45.84,3.07,1.44,692],[44.92,45.03,3.02,1.44,632],[40.75,50.33,3.02,1.44,472],[44.0,50.33,3.07,1.44,504],[47.24,50.33,3.04,1.44,524],[50.48,50.33,2.94,1.44,542],[53.68,50.33,3.65,1.44,576],[57.21,50.33,3.24,1.44,582],[60.73,50.33,3.59,1.44,604],[25.11,51.81,3.07,1.44,654],[28.36,51.81,3.08,1.44,672],[31.96,51.81,3.08,1.44,702],[35.49,51.81,3.24,1.44,718],[39.01,51.81,3.55,1.44,724],[28.25,53.28,3.57,1.44,752],[31.8,53.28,3.6,1.44,768],[35.44,53.28,3.6,1.44,790],[38.98,53.28,3.6,1.44,822],[51.9,53.94,3.57,1.44,612],[35.98,78.78,3.58,1.44,598],[89.56,48.42,3.07,1.44,692],[87.11,47.56,3.59,1.44,738],[12.41,49.11,3.6,1.44,790]],"461":[[72.42,50.63,3.47,1.44,782],[81.42,38.92,3.65,1.44,708]]};   // map links: [x%, y%, w%, h%, target page]
+  const RATIO = 419.528 / 595.276;          // page width / height
+  const file = i => 's/' + String(Math.floor(i / 2)).padStart(3, '0') + '.webp';
+  const DUR = 820;
+
+  const stage = document.getElementById('stage');
+  const book = document.getElementById('book');
+  const L = book.querySelector('.slot.l'), R = book.querySelector('.slot.r');
+  const hitPrev = document.querySelector('.hit.prev'), hitNext = document.querySelector('.hit.next');
+
+  let single = false, pw = 0, ph = 0;
+  let pos = 1;          // spread mode: left page of current spread (0 = cover); single mode: current page
+  let busy = false;
+  const cache = new Map();
+
+  function img(i) {
+    if (i < 1 || i > N) return null;
+    const el = document.createElement('div');
+    el.className = 'pg';
+    el.appendChild(paper(i));
+    if (i === 1 || i === N) {
+      el.style.backgroundImage = 'url(c/' + (i === 1 ? 'front' : 'back') + '.webp)';
+      el.style.backgroundSize = '100% 100%';
+    } else if (i === 2 || i === N - 1) {
+      el.style.background = COVER;
+    } else {
+      const p = i - 2;
+      el.style.backgroundImage = 'url(' + file(p) + ')';
+      el.style.backgroundPosition = (p % 2 === 0) ? '0% 0%' : '100% 0%';
+      for (const [x, y, w, h, t] of (HOT[p] || [])) {
+        const a = document.createElement('div');
+        a.className = 'hot';
+        a.style.cssText = `left:${x}%;top:${y}%;width:${w}%;height:${h}%`;
+        a.addEventListener('click', e => { e.stopPropagation(); goTo(t); });
+        el.appendChild(a);
+      }
+    }
+    return el;
+  }
+  function paper(i) { const d = document.createElement('div'); d.className = 'paper' + (i % 2 ? '' : ' l'); return d; }
+  function preload(from, to) {
+    for (let i = Math.max(1, from - 2); i <= Math.min(BOOK, to - 2); i++) {
+      const k = Math.floor(i / 2);
+      if (cache.has(k)) continue;
+      const im = new Image(); im.decoding = 'async'; im.src = file(i); cache.set(k, im);
+    }
+    if (cache.size > 80) {
+      for (const k of cache.keys()) { if (k < from / 2 - 10 || k > to / 2 + 10) cache.delete(k); }
+    }
+  }
+  function fill(slot, i) {
+    slot.innerHTML = '';
+    const el = img(i);
+    if (el) { slot.appendChild(el); slot.classList.add('filled'); } else slot.classList.remove('filled');
+  }
+
+  // spreads: [0|1], [2|3], ... ; leftOf(p) gives even number
+  const leftOf = p => p - (p % 2);
+  const lastLeft = leftOf(N);
+
+  function layout() {
+    const vw = window.innerWidth, vh = window.innerHeight;
+    single = (vw / vh) < RATIO * 1.25;
+    const k = single ? 0.92 : 0.88;
+    const aw = vw * k, ah = vh * k;
+    const cols = single ? 1 : 2;
+    pw = Math.min(aw / cols, ah * RATIO);
+    ph = pw / RATIO;
+    book.style.width = (pw * cols) + 'px';
+    book.style.height = ph + 'px';
+    stage.style.width = (pw * cols) + 'px';
+    stage.style.height = ph + 'px';
+    book.classList.toggle('spread', !single);
+    if (single) {
+      L.style.display = 'none';
+      R.style.left = '0px'; R.style.width = pw + 'px';
+      if (pos < 1) pos = 1;
+    } else {
+      L.style.display = '';
+      L.style.left = '0px'; L.style.width = pw + 'px';
+      R.style.left = pw + 'px'; R.style.width = pw + 'px';
+      pos = leftOf(pos);
+    }
+    render();
+  }
+
+  function render() {
+    if (single) { fill(R, pos); preload(pos - 2, pos + 4); }
+    else { fill(L, pos); fill(R, pos + 1); preload(pos - 4, pos + 6); }
+    // centre the cover / back cover when alone
+    if (!single) {
+      const shift = (pos === 0) ? -pw / 2 : (pos + 1 > N ? pw / 2 : 0);
+      book.style.transform = `translateX(${shift}px)`;
+    } else book.style.transform = '';
+    hitPrev.classList.toggle('off', single ? pos <= 1 : pos <= 0);
+    hitNext.classList.toggle('off', single ? pos >= N : pos >= lastLeft);
+    let bp = pos - 2; if (!single && bp < 1) bp = pos - 1;
+    {
+      const a = single ? pos - 2 : pos - 2, b = single ? a : pos - 1;
+      const vis = [a, b].filter(x => x >= 1 && x <= BOOK);
+      go.placeholder = vis.length ? (vis.length === 2 && vis[0] !== vis[1] ? vis[0] + '–' + vis[1] : String(vis[0])) : 'стр.';
+    }
+    setTimeout(startSchemes, 0);
+    try { history.replaceState(null, '', (bp >= 1 && bp <= BOOK) ? '#' + bp : location.pathname + location.search); } catch (e) {}
+  }
+
+  function shiftFor(p) { return p === 0 ? -pw / 2 : (p + 1 > N ? pw / 2 : 0); }
+
+  // ---- page turning: a 2D paper fold, like a real sheet lifted by its corner ----
+  // The turning sheet is cut by the fold line (the perpendicular bisector between its resting corner O and the
+  // corner's current position P). The part beyond the fold is hidden on the front and drawn, mirrored, as the
+  // back of the sheet; the page underneath shows through. Corners can be dragged, and peel a little on hover.
+  let F = null;                 // current fold: { side, rev, O, Op, sx, oy, rect, P, front, frontCopy, under, underLive, flapO, flapI, strips }
+  let anim = null;              // running corner animation
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1]], dot = (a, b) => a[0] * b[0] + a[1] * b[1], len = a => Math.hypot(a[0], a[1]);
+
+  function pageBox(i, left, blank) {
+    const d = document.createElement('div');
+    d.className = 'pgbox';
+    d.style.cssText = `left:${left}px;width:${pw}px;height:${ph}px`;
+    if (blank) { d.style.background = '#fff'; d.appendChild(paper(0)); return d; }
+    const el = img(i);
+    if (el) d.appendChild(el); else d.style.background = 'transparent';
+    return d;
+  }
+  function strip(parent) {
+    const s = document.createElement('div'); s.className = 'fstrip'; parent.appendChild(s); return s;
+  }
+  // place a shading strip whose left edge runs along the line through m (local coords) and which extends along n
+  function setStrip(s, m, n, w, a) {
+    const D = (pw + ph) * 2;
+    s.style.width = w + 'px'; s.style.height = (2 * D) + 'px';
+    s.style.transform = `translate(${m[0]}px,${m[1]}px) rotate(${Math.atan2(n[1], n[0])}rad) translate(0,${-D}px)`;
+    s.style.opacity = a;
+  }
+  function clipHalf(poly, m, n, keepPos) {             // Sutherland–Hodgman against the half-plane (p-m)·n >= 0 (or <= 0)
+    const f = p => { const v = dot(sub(p, m), n); return keepPos ? v : -v; };
+    const out = [];
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length], fa = f(a), fb = f(b);
+      if (fa >= 0) out.push(a);
+      if ((fa >= 0) !== (fb >= 0)) { const t = fa / (fa - fb); out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); }
+    }
+    return out;
+  }
+  const poly2css = (pts, dx) => pts.length < 3 ? 'polygon(0 0,0 0,0 0)' : 'polygon(' + pts.map(p => `${(p[0] - dx).toFixed(2)}px ${p[1].toFixed(2)}px`).join(',') + ')';
+
+  function canTurn(side) { return side === 'R' ? (single ? pos < N : pos < lastLeft) : (single ? pos > 1 : pos > 0); }
+
+  // side 'R' turns forward, 'L' backward; oy is the corner row (0 = top, ph = bottom)
+  function beginFold(side, oy) {
+    const f = { side, oy, strips: [], extra: [] };
+    if (!single) {
+      f.sx = pw;
+      if (side === 'R') {
+        f.O = [2 * pw, oy]; f.Op = [0, oy]; f.rect = [pw, 2 * pw];
+        f.front = R; f.frontOff = pw;
+        f.under = pageBox(pos + 3, pw); f.under.classList.add('r'); book.insertBefore(f.under, R); f.underOff = pw;
+        f.flapPage = pageBox(pos + 2, 0); f.target = pos + 2;
+      } else {
+        f.O = [0, oy]; f.Op = [2 * pw, oy]; f.rect = [0, pw];
+        f.front = L; f.frontOff = 0;
+        f.under = pageBox(pos - 2, 0); f.under.classList.add('l'); book.insertBefore(f.under, L); f.underOff = 0;
+        f.flapPage = pageBox(pos - 1, pw); f.target = pos - 2;
+      }
+      f.extra.push(f.under);
+    } else {
+      f.sx = 0; f.O = [pw, oy]; f.Op = [-pw, oy]; f.rect = [0, pw]; f.frontOff = 0; f.underOff = 0;
+      f.flapPage = pageBox(0, -pw, true);
+      if (side === 'R') {
+        f.front = R;
+        f.under = pageBox(pos + 1, 0); book.insertBefore(f.under, R); f.extra.push(f.under);
+        f.target = pos + 1;
+      } else {                                         // the previous page comes back over the current one
+        f.rev = true;
+        f.front = pageBox(pos - 1, 0); book.appendChild(f.front); f.extra.push(f.front);
+        f.under = R; f.target = pos - 1;
+      }
+    }
+    f.frontShade = strip(f.front); f.underShade = strip(f.under);
+    f.flapO = document.createElement('div'); f.flapO.className = 'flapo';
+    f.flapI = document.createElement('div'); f.flapI.className = 'flapi';
+    f.flapI.appendChild(f.flapPage); f.flapShade = strip(f.flapI);
+    for (const e of [f.flapO, f.flapI]) { e.style.width = (single ? 2 * pw : 2 * pw) + 'px'; e.style.height = ph + 'px'; }
+    f.flapO.appendChild(f.flapI); book.appendChild(f.flapO); f.extra.push(f.flapO);
+    f.s0 = shiftFor(pos); f.s1 = shiftFor(f.target);
+    f.rest = f.rev ? f.Op : f.O;                       // where the corner sits when nothing is turned
+    f.goal = f.rev ? f.O : f.Op;                        // where it sits when the turn is complete
+    F = f;
+    drawFold(f.rest);
+    return f;
+  }
+
+  function constrain(P) {
+    const f = F, B = [f.sx, f.oy], T = [f.sx, ph - f.oy], diag = Math.hypot(pw, ph);
+    let v = sub(P, B), d = len(v);
+    if (d > pw) P = [B[0] + v[0] * pw / d, B[1] + v[1] * pw / d];
+    v = sub(P, T); d = len(v);
+    if (d > diag) P = [T[0] + v[0] * diag / d, T[1] + v[1] * diag / d];
+    return P;
+  }
+
+  function drawFold(P) {
+    const f = F; f.P = P;
+    const OP = sub(f.O, P), d = len(OP);
+    const prog = Math.max(0, Math.min(1, (f.O[0] - P[0]) / (f.O[0] - f.Op[0])));   // 0 = flat, 1 = turned over
+    if (!single) book.style.transform = `translateX(${f.s0 + (f.s1 - f.s0) * (f.rev ? 1 - prog : prog)}px)`;
+    if (d < 0.5) {                                      // nothing lifted
+      f.front.style.clipPath = ''; f.flapO.style.visibility = 'hidden';
+      f.frontShade.style.opacity = 0; f.underShade.style.opacity = 0;
+      return;
+    }
+    f.flapO.style.visibility = '';
+    const n = [OP[0] / d, OP[1] / d], m = [(f.O[0] + P[0]) / 2, (f.O[1] + P[1]) / 2];
+    const rect = [[f.rect[0], 0], [f.rect[1], 0], [f.rect[1], ph], [f.rect[0], ph]];
+    const stay = clipHalf(rect, m, n, false), lifted = clipHalf(rect, m, n, true);
+    f.front.style.clipPath = poly2css(stay, f.frontOff);
+    // the back of the sheet: mirror across the spine, then across the fold
+    const sx = f.sx, nx = n[0], ny = n[1];
+    const a = -(1 - 2 * nx * nx), b = 2 * nx * ny, c = -2 * nx * ny, dd = 1 - 2 * ny * ny;
+    const mn = 2 * dot(m, n);
+    const e = 2 * sx * (1 - 2 * nx * nx) + mn * nx, g = 2 * sx * (-2 * nx * ny) + mn * ny;
+    f.flapO.style.transform = `matrix(${a},${b},${c},${dd},${e},${g})`;
+    const mir = p => [2 * sx - p[0], p[1]];
+    f.flapI.style.clipPath = poly2css(lifted.map(mir), 0);
+    // shading: strongest mid-turn
+    const k = Math.sin(Math.PI * Math.min(1, prog * 1.15)) * Math.min(1, d / (pw * .12));
+    const w = pw * (.18 + .25 * (1 - prog));
+    setStrip(f.flapShade, mir(m), [-nx, ny], w, .55 * k + .1);
+    setStrip(f.frontShade, [m[0] - f.frontOff, m[1]], [-nx, -ny], pw * .08, .35 * k);
+    setStrip(f.underShade, [m[0] - f.underOff, m[1]], n, pw * (.06 + .14 * k), .75 * k);
+    f.flapO.style.opacity = single ? String(Math.min(1, (1 - prog) * 4)) : '';
+  }
+
+  function endFold(commit) {
+    const f = F; if (!f) return;
+    for (const el of f.extra) el.remove();
+    for (const s of [f.frontShade, f.underShade]) s.remove();
+    f.front.style.clipPath = '';
+    F = null;
+    if (commit) pos = f.target;
+    if (!single) book.style.transform = `translateX(${shiftFor(pos)}px)`;
+  }
+
+  // move the corner to `to`, lifting it on the way like a hand would
+  function moveCorner(to, ms, lift, done) {
+    if (anim) anim.stop = true;
+    const f = F, from = f.P.slice(), me = { stop: false }; anim = me;
+    const dir = f.oy > 0 ? -1 : 1;
+    const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    const t0 = performance.now();
+    const step = now => {
+      if (me.stop || F !== f) return;
+      const t = Math.min(1, (now - t0) / ms), e = ease(t);
+      const P = [from[0] + (to[0] - from[0]) * e, from[1] + (to[1] - from[1]) * e + dir * lift * Math.sin(Math.PI * e)];
+      drawFold(t < 1 ? constrain(P) : to);
+      if (t < 1) requestAnimationFrame(step); else { anim = null; done && done(); }
+    };
+    requestAnimationFrame(step);
+  }
+
+  function turn(side) {
+    if (busy || !canTurn(side)) return;
+    if (F && (F.side !== side)) endFold(false);
+    if (!F) beginFold(side, ph);
+    busy = true; peel = null; stopSchemes();
+    const f = F, left = len(sub(f.goal, f.P)) / len(sub(f.goal, f.rest));
+    moveCorner(f.goal, DUR * Math.max(.45, left), ph * .14 * left, () => { endFold(true); render(); busy = false; });
+  }
+  const next = () => turn('R'), prev = () => turn('L');
+
+  const go = document.getElementById('go');
+  function goTo(p) {
+    p = Math.max(1, Math.min(BOOK, p));
+    const target = single ? p + 2 : leftOf(p + 2);
+    if (busy || target === pos) return;
+    if (F) { if (anim) { anim.stop = true; anim = null; } endFold(false); peel = null; }
+    book.style.opacity = '0'; stopSchemes();
+    setTimeout(() => { pos = target; render(); book.style.opacity = '1'; }, 180);
+  }
+  go.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter') {
+      const v = parseInt(go.value.replace(/\D/g, ''), 10);
+      go.value = ''; go.blur();
+      if (v >= 1) goTo(v);
+    } else if (e.key === 'Escape') { go.value = ''; go.blur(); }
+  });
+  go.addEventListener('input', () => { go.value = go.value.replace(/\D/g, '').slice(0, 3); });
+  // ---- game schemes: as soon as a spread is shown, every scheme on it plays its mechanics in place, as live vectors over the page ----
+  const NSV = 'http://www.w3.org/2000/svg';
+  const PW = 419.528, PH = 595.276, INK = '#000000';
+  const REG = {"60":{"p":[60],"b":[9.09,120,344.62,590],"g":"#F1A3C5"},"61":{"p":[61],"b":[441.528,200,797.528,590],"g":"#F1A3C5"},"382":{"p":[382,383],"b":[3.04,50.93,803.03,497.4],"g":"#C6D86A"},"392":{"p":[392],"b":[27.19,107.86,365.34,431.48],"g":"#C6D86A"},"393":{"p":[393],"b":[467.42,203.75,821.01,353.58],"g":"#C6D86A"},"420":{"p":[420,421],"b":[6.05,191.76,830.0,485.42],"g":"#C6D86A"},"432":{"p":[432,433],"b":[12.08,50.93,824.01,497.4],"g":"#C6D86A"},"752":{"p":[754,755],"b":[21.14,98.87,815.02,494.41],"g":"#8477B5"},"768":{"p":[770,771],"b":[15.11,98.87,821.01,494.41],"g":"#8477B5"},"48":{"p":[48],"b":[3.04,185.77,332.13,332.6],"g":"#F1A3C5"},"49":{"p":[49],"b":[407.6,92.88,832.99,572.31],"g":"#F1A3C5"},"84":{"p":[84],"b":[27.19,218.73,365.34,374.55],"g":"#F1A3C5"},"85":{"p":[85],"b":[455.44,170.79,806.03,434.48],"g":"#F1A3C5"},"96":{"p":[96,97],"b":[6.05,71.91,821.01,509.39],"g":"#F1A3C5"},"110":{"p":[110],"b":[27.19,152.81,365.34,446.46],"g":"#F1A3C5"},"111":{"p":[111],"b":[455.44,218.73,815.02,419.5],"g":"#F1A3C5"},"122":{"p":[122],"b":[36.25,137.83,350.24,461.45],"g":"#F1A3C5"},"123":{"p":[123],"b":[437.46,179.77,821.01,446.46],"g":"#F1A3C5"},"140":{"p":[140],"b":[48.32,152.81,338.17,440.47],"g":"#F1A3C5"},"141":{"p":[141],"b":[437.46,80.89,827.0,512.38],"g":"#F1A3C5"},"160":{"p":[160],"b":[3.04,164.79,280.8,407.51],"g":"#F1A3C5"},"161":{"p":[161],"b":[416.66,134.83,810.22,452.46],"g":"#F1A3C5"},"168":{"p":[168],"b":[18.13,95.88,301.94,509.39],"g":"#F1A3C5"},"169":{"p":[169],"b":[458.44,119.85,841.98,474.63],"g":"#F1A3C5"},"180":{"p":[180],"b":[6.05,122.84,356.28,533.36],"g":"#F1A3C5"},"181":{"p":[181],"b":[467.42,137.83,779.06,482.42],"g":"#F1A3C5"},"194":{"p":[194],"b":[6.05,194.76,341.19,452.46],"g":"#F1A3C5"},"195":{"p":[195],"b":[467.42,113.85,807.83,467.44],"g":"#F1A3C5"},"204":{"p":[204,205],"b":[138.89,53.93,656.21,569.32],"g":"#F1A3C5"},"224":{"p":[224],"b":[3.04,218.73,383.45,287.66],"g":"#F1A3C5"},"225":{"p":[225],"b":[467.42,143.82,818.01,428.49],"g":"#F1A3C5"},"234":{"p":[234],"b":[72.47,203.75,323.07,392.53],"g":"#F1A3C5"},"235":{"p":[235],"b":[440.46,191.76,809.02,467.44],"g":"#F1A3C5"},"248":{"p":[248,249],"b":[3.04,53.93,832.99,515.38],"g":"#F1A3C5"},"256":{"p":[256,257],"b":[6.05,77.9,785.05,476.43],"g":"#F1A3C5"},"462":{"p":[464],"b":[27.19,179.77,362.33,419.5],"g":"#E0E0E0"},"463":{"p":[465],"b":[494.39,227.72,791.05,360.77],"g":"#E0E0E0"},"472":{"p":[474],"b":[9.07,305.62,377.42,345.19],"g":"#E0E0E0"},"473":{"p":[475],"b":[461.43,179.77,803.03,419.5],"g":"#E0E0E0"},"486":{"p":[488],"b":[51.34,251.69,335.15,395.53],"g":"#E0E0E0"},"487":{"p":[489],"b":[470.42,221.72,809.02,394.33],"g":"#E0E0E0"},"504":{"p":[506,507],"b":[3.04,53.93,832.99,503.4],"g":"#E0E0E0"},"524":{"p":[526],"b":[60.4,164.79,329.12,428.49],"g":"#E0E0E0"},"525":{"p":[527],"b":[527.35,180.97,759.88,413.5],"g":"#E0E0E0"},"542":{"p":[544],"b":[6.05,131.83,380.43,392.53],"g":"#E0E0E0"},"543":{"p":[545],"b":[450.64,83.89,822.21,462.64],"g":"#E0E0E0"},"554":{"p":[556,557],"b":[3.04,50.93,834.19,492.61],"g":"#E0E0E0"},"582":{"p":[584,585],"b":[6.05,50.93,762.28,491.41],"g":"#E0E0E0"},"590":{"p":[592,593],"b":[12.08,62.92,824.01,488.41],"g":"#E0E0E0"},"604":{"p":[606,607],"b":[3.04,53.93,832.99,494.41],"g":"#E0E0E0"}};
+  REG['60'].play = playTrick; REG['61'].play = playDeck;
+  const SCH = Object.entries(REG).map(([name, v]) => ({ name, pages: v.p, box: v.b, bg: v.g, src: 'a/' + name + '.svg', play: v.play }));
+  const BYPAGE = {}; for (const sc of SCH) for (const p of sc.pages) (BYPAGE[p] = BYPAGE[p] || []).push(sc);
+  const svgCache = {};
+  const SD = window.SCHEME_DATA;   // bundled copy so the book also works when opened straight from the folder
+  const getSvg = src => svgCache[src] || (svgCache[src] = SD && SD.svg[src] ? Promise.resolve(SD.svg[src]) : fetch(src).then(r => r.text()));
+  const getJson = src => svgCache[src] || (svgCache[src] = SD && SD.json[src] ? Promise.resolve(SD.json[src]) : fetch(src).then(r => r.ok ? r.json() : {}).catch(() => ({})));
+  const getWords = () => getJson('a/words.json');
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  let live = [];                                   // running overlays: { el, token }
+
+  function schemesOn(pages) {                      // schemes whose every page is visible
+    const seen = new Set(), out = [];
+    for (const p of pages) for (const sc of (BYPAGE[p] || [])) if (!seen.has(sc) && sc.pages.every(q => pages.includes(q))) { seen.add(sc); out.push(sc); }
+    return out;
+  }
+  function stopSchemes() {
+    for (const o of live) { o.token.on = false; o.el.remove(); }
+    live = [];
+  }
+  function prefetchAround() {
+    const span = single ? [pos - 3, pos - 2, pos - 1] : [pos - 4, pos - 3, pos - 2, pos - 1, pos, pos + 1];
+    const sc = schemesOn(span); if (sc.length) getWords();
+    for (const s of sc) getSvg(s.src);
+    for (const p of span) for (const s of (BYPAGE[p] || [])) getSvg(s.src);
+  }
+  async function startSchemes() {
+    stopSchemes();
+    const pages = single ? [pos - 2] : [pos - 2, pos - 1];
+    const list = schemesOn(pages);
+    prefetchAround();
+    if (!list.length) return;
+    const stamp = pos;
+    const [W, ...txts] = await Promise.all([getWords(), ...list.map(sc => getSvg(sc.src))]);
+    if (busy || pos !== stamp) return;
+    stopSchemes();
+    list.forEach((sc, i) => {
+      const [x0, y0, x1, y1] = sc.box;
+      let host, left, width;
+      if (sc.pages.length === 2) { host = book; left = x0 / (2 * PW); width = (x1 - x0) / (2 * PW); }
+      else {
+        const p = sc.pages[0], off = p % 2 ? PW : 0;
+        host = single ? R : (p % 2 ? R : L);
+        left = (x0 - off) / PW; width = (x1 - x0) / PW;
+      }
+      const el = document.createElement('div');
+      el.className = 'sch';
+      el.style.cssText = `left:${left * 100}%;top:${y0 / PH * 100}%;width:${width * 100}%;height:${(y1 - y0) / PH * 100}%`;
+      el.innerHTML = txts[i];
+      if (sc.pages.length === 2) {                  // a spread-wide scheme lies over both sheets: give it their grain
+        for (const side of [0, 1]) {
+          const pp = document.createElement('div'); pp.className = 'paper' + (side ? '' : ' l');
+          pp.style.cssText = `left:${(side * PW - x0) / (x1 - x0) * 100}%;top:${-y0 / (y1 - y0) * 100}%;width:${PW / (x1 - x0) * 100}%;height:${PH / (y1 - y0) * 100}%`;
+          el.appendChild(pp);
+        }
+      }
+      const svg = el.querySelector('svg');
+      svg.removeAttribute('width'); svg.removeAttribute('height');
+      const vb = svg.viewBox.baseVal;
+      const ground = document.createElementNS(NSV, 'rect');
+      for (const [k, v] of [['x', vb.x - 2], ['y', vb.y - 2], ['width', vb.width + 4], ['height', vb.height + 4], ['fill', sc.bg]]) ground.setAttribute(k, v);
+      svg.insertBefore(ground, svg.firstChild);
+      host.appendChild(el);
+      const token = { on: true };
+      live.push({ el, token });
+      try {
+        if (sc.play) sc.play(svg, token);
+        else { const G = window.GAME_SCHEMES, f = G && G.S[sc.name]; if (f) f(G.Ctx(svg, token, W[sc.name], sc.bg), W['590g']).catch(err => console.warn(sc.name, err)); }
+      } catch (err) { console.warn(sc.name, err); }
+    });
+  }
+
+  const A = (el, kf, o) => el.animate(kf, Object.assign({ duration: 400, easing: 'cubic-bezier(.3,.7,.3,1)', fill: 'forwards' }, o));
+  // attribute tween: every frame is redrawn as a vector
+  const tween = (tk, ms, fn, ease = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2) => new Promise(res => {
+    const t0 = performance.now();
+    const step = now => { if (!tk.on) return res(false); const t = Math.min(1, (now - t0) / ms); fn(ease(t)); if (t < 1) requestAnimationFrame(step); else res(true); };
+    requestAnimationFrame(step);
+  });
+  const blink = el => A(el, [{ opacity: 1 }, { opacity: .2 }, { opacity: 1 }], { duration: 480, fill: 'none', easing: 'ease-in-out' });
+
+  // Whist-type trick: players play clockwise, the highest card takes the trick, 13 tricks per deal
+  async function playTrick(svg, tk) {
+    const $ = id => svg.querySelector('#' + id);
+    const K = ['t', 'r', 'b', 'l'];
+    const cpos = { t: [193.83, 234.4], r: [230.11, 270.35], b: [193.83, 306.3], l: [157.66, 270.35] };
+    const ppos = { t: [193.83, 149], r: [316.11, 270.35], b: [193.83, 391.7], l: [71.56, 270.35] };
+    const ang = { t: -90, r: 0, b: 90, l: 180 };
+    const card = {}, pl = {};
+    for (const k of K) { card[k] = $('card-' + k); pl[k] = $('p-' + k); card[k].style.opacity = 0; }
+    const boxes = [...Array(13)].map((_, i) => { const b = $('box' + i); b.setAttribute('fill', INK); b.style.fillOpacity = 0; return b; });
+    const cx = 193.83, cy = 270.35, RR = 143;
+    const mk = document.createElementNS(NSV, 'circle');
+    mk.setAttribute('cx', cx + RR); mk.setAttribute('cy', cy); mk.setAttribute('r', 3.4); mk.setAttribute('fill', INK);
+    mk.style.opacity = 0; mk.setAttribute('transform', `rotate(-90 ${cx} ${cy})`);
+    svg.appendChild(mk);
+    let cur = -90, lead = 't', trick = 0;
+    await sleep(700); if (!tk.on) return;
+    A(mk, [{ opacity: 1 }], { duration: 300 });
+    while (tk.on) {
+      const i0 = K.indexOf(lead);
+      for (let j = 0; j < 4; j++) {
+        const k = K[(i0 + j) % 4];
+        let target = ang[k]; while (target < cur) target += 360;
+        if (target !== cur) { const a0 = cur; if (!await tween(tk, (target - cur) / 90 * 280, t => mk.setAttribute('transform', `rotate(${a0 + (target - a0) * t} ${cx} ${cy})`))) return; }
+        cur = target;
+        await sleep(120); if (!tk.on) return;
+        blink(pl[k]);
+        const dx = ppos[k][0] - cpos[k][0], dy = ppos[k][1] - cpos[k][1];
+        A(card[k], [{ opacity: 0, transform: `translate(${dx}px, ${dy}px)` }, { opacity: 1, transform: 'translate(0px, 0px)' }], { duration: 480 });
+        await sleep(520); if (!tk.on) return;
+      }
+      await sleep(350); if (!tk.on) return;
+      blink(card.r); blink(pl.r);
+      await sleep(750); if (!tk.on) return;
+      for (const k of K) {
+        const dx = ppos.r[0] - cpos[k][0], dy = ppos.r[1] - cpos[k][1];
+        A(card[k], [{ opacity: 1, transform: 'translate(0px, 0px)' }, { opacity: 0, transform: `translate(${dx}px, ${dy}px)` }], { duration: 500, easing: 'cubic-bezier(.5,0,.7,1)' });
+      }
+      await sleep(420); if (!tk.on) return;
+      A(boxes[trick], [{ fillOpacity: 0 }, { fillOpacity: 1 }], { duration: 300 });
+      trick++; lead = 'r';
+      await sleep(500); if (!tk.on) return;
+      if (trick === 13) {
+        await sleep(900); if (!tk.on) return;
+        boxes.forEach((b, i) => A(b, [{ fillOpacity: 0 }], { duration: 300, delay: i * 30 }));
+        trick = 0; lead = 't';
+        await sleep(900); if (!tk.on) return;
+      }
+    }
+  }
+
+  // Deck of 52 → which cards and how many players each game uses
+  async function playDeck(svg, tk) {
+    const cells = [];
+    for (let s = 0; s < 4; s++) for (let r = 0; r < 13; r++) {
+      const c = svg.querySelector(`#c${s}-${r}`); c.setAttribute('fill', INK); c.style.fillOpacity = 0; cells.push({ c, s, r });
+    }
+    const rows = [...Array(7)].map((_, i) => {
+      const bar = svg.querySelector('#bar' + i); const bx = bar.getBBox().x;
+      const dots = [...svg.querySelectorAll('.d' + i)];
+      const nums = [...svg.querySelectorAll('.n' + i)], labels = [...svg.querySelectorAll('.l' + i)];
+      return { bar, bx, dots, nums, all: [bar, ...dots, ...nums, ...labels] };
+    });
+    // ranks: 2 3 4 5 6 7 8 9 10 В Д К Т  → indices 0…12
+    const used = [r => true, r => r < 6 || r > 8, r => r < 6 || r > 8, r => r >= 5, r => r !== 8, r => r >= 5, r => true];
+    await sleep(750); if (!tk.on) return;
+    while (tk.on) {
+      rows.forEach(rw => rw.all.forEach(e => A(e, [{ opacity: .22 }], { duration: 300 })));
+      cells.forEach(({ c, s, r }) => A(c, [{ fillOpacity: .95 }], { duration: 160, delay: (s * 13 + r) * 22 }));
+      await sleep(52 * 22 + 900); if (!tk.on) return;
+      cells.forEach(({ c }) => A(c, [{ fillOpacity: 0 }], { duration: 300 }));
+      await sleep(450); if (!tk.on) return;
+      for (let i = 0; i < 7; i++) {
+        rows.forEach((rw, j) => rw.all.forEach(e => A(e, [{ opacity: j === i ? 1 : .22 }], { duration: 250 })));
+        const rw = rows[i];
+        tween(tk, 750, t => rw.bar.setAttribute('transform', `translate(${rw.bx} 0) scale(${Math.max(.001, t)} 1) translate(${-rw.bx} 0)`), t => 1 - Math.pow(1 - t, 3));
+        rw.dots.forEach((d, j) => A(d, [{ opacity: 0 }, { opacity: 1 }], { duration: 260, delay: 80 + j * 130 }));
+        rw.nums.forEach(n => A(n, [{ opacity: 0 }, { opacity: 1 }], { duration: 250, delay: 700 }));
+        cells.forEach(({ c, s, r }) => A(c, [{ fillOpacity: used[i](r) ? .95 : 0 }], { duration: 220, delay: r * 18 + s * 6 }));
+        await sleep(2100); if (!tk.on) return;
+      }
+      cells.forEach(({ c }) => A(c, [{ fillOpacity: 0 }], { duration: 350 }));
+      rows.forEach(rw => rw.all.forEach(e => A(e, [{ opacity: 1 }], { duration: 350 })));
+      await sleep(1400); if (!tk.on) return;
+    }
+  }
+  // ---- pointer: tap a half to turn, drag to pull the sheet, hover a corner to lift it ----
+  let down = null, peel = null;
+  const bookPt = e => { const r = book.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  function cornerAt(p) {                               // which corner zone the mouse is in, if any
+    const zx = Math.min(90, pw * .16), zy = Math.min(90, ph * .12), W = single ? pw : 2 * pw;
+    if (p[1] < -10 || p[1] > ph + 10) return null;
+    const oy = p[1] < zy ? 0 : p[1] > ph - zy ? ph : null;
+    if (oy === null) return null;
+    if (p[0] > W - zx && p[0] < W + 10 && canTurn('R')) return { side: 'R', oy };
+    if (!single && p[0] < zx && p[0] > -10 && canTurn('L')) return { side: 'L', oy };
+    return null;
+  }
+  function setPeel(z) {
+    if (busy) return;
+    if (z && peel && peel.side === z.side && peel.oy === z.oy) return;
+    if (peel && F) {                                   // put the old corner down first
+      const f = F; peel = null;
+      moveCorner(f.rest, 160, 0, () => { if (F === f && !busy) endFold(false); });
+      if (!z) return;
+    }
+    if (!z) return;
+    if (F) endFold(false);
+    beginFold(z.side, z.oy); peel = z;
+    const f = F, inward = f.side === 'R' ? -1 : 1, up = z.oy ? -1 : 1, s = Math.min(46, pw * .085);
+    moveCorner([f.O[0] + inward * s, f.O[1] + up * s * .9], 220, 0);
+  }
+  window.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.target.closest('.hot') || e.target === go) return;
+    down = { x: e.clientX, y: e.clientY, id: e.pointerId, drag: false, hist: [[e.clientX, performance.now()]] };
+  });
+  window.addEventListener('pointermove', e => {
+    if (!down) { if (e.pointerType === 'mouse') setPeel(cornerAt(bookPt(e))); return; }
+    if (e.pointerId !== down.id) return;
+    const dx = e.clientX - down.x, dy = e.clientY - down.y;
+    down.hist.push([e.clientX, performance.now()]); if (down.hist.length > 6) down.hist.shift();
+    if (!down.drag) {
+      if (Math.hypot(dx, dy) < 8 || busy) return;
+      const side = dx < 0 ? 'R' : 'L';
+      if (Math.abs(dx) < Math.abs(dy) || !canTurn(side)) { down = null; return; }
+      const sy = bookPt({ clientX: down.x, clientY: down.y })[1], oy = sy < ph / 2 ? 0 : ph;
+      if (anim) { anim.stop = true; anim = null; }
+      if (F && !(F.side === side && F.oy === oy)) endFold(false);
+      if (!F) beginFold(side, oy);
+      peel = null; busy = true; stopSchemes();
+      down.drag = true; down.base = F.P.slice();
+    }
+    drawFold(constrain([down.base[0] + dx, down.base[1] + dy]));
+  });
+  function release(e) {
+    if (!down || e.pointerId !== down.id) return;
+    const d = down; down = null;
+    if (!d.drag) {
+      if (e.type === 'pointerup' && !busy && !e.target.closest('.hot') && e.target !== go) (e.clientX < window.innerWidth / 2 ? prev : next)();
+      return;
+    }
+    const f = F, h = d.hist, v = h.length > 1 ? (h[h.length - 1][0] - h[0][0]) / Math.max(1, h[h.length - 1][1] - h[0][1]) : 0;
+    const toward = Math.sign(f.goal[0] - f.rest[0]);    // +1 if completing means moving right
+    const done = Math.abs(f.P[0] - f.rest[0]) / Math.abs(f.goal[0] - f.rest[0]);
+    const commit = e.type === 'pointerup' && (done > .3 || v * toward > .45);
+    const to = commit ? f.goal : f.rest, left = len(sub(to, f.P)) / len(sub(f.goal, f.rest));
+    moveCorner(to, DUR * Math.max(.3, left), commit ? ph * .1 * left : 0, () => { endFold(commit); render(); busy = false; });
+  }
+  window.addEventListener('pointerup', release);
+  window.addEventListener('pointercancel', release);
+  document.addEventListener('pointerleave', () => { if (!down) setPeel(null); });
+  window.addEventListener('blur', () => { if (!down) setPeel(null); });
+  window.addEventListener('keydown', e => {
+    if (['ArrowRight', 'PageDown', ' '].includes(e.key)) { e.preventDefault(); next(); }
+    else if (['ArrowLeft', 'PageUp'].includes(e.key)) { e.preventDefault(); prev(); }
+    else if (e.key === 'Home' && !busy) { if (F) endFold(false); pos = single ? 1 : 0; render(); }
+    else if (e.key === 'End' && !busy) { if (F) endFold(false); pos = single ? N : lastLeft; render(); }
+  });
+  let wheelLock = 0;
+  window.addEventListener('wheel', e => {
+    const now = Date.now(); if (now < wheelLock) return;
+    const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    if (Math.abs(d) < 25) return;
+    wheelLock = now + DUR + 100; d > 0 ? next() : prev();
+  }, { passive: true });
+  window.addEventListener('resize', () => { if (anim) { anim.stop = true; anim = null; } if (F) endFold(false); busy = false; peel = null; layout(); });
+  window.addEventListener('hashchange', () => {
+    const h = parseInt(location.hash.slice(1), 10);
+    if (!(h >= 1 && h <= BOOK) || busy) return;
+    const target = single ? h + 2 : leftOf(h + 2);
+    if (target !== pos) { if (F) endFold(false); pos = target; render(); }
+  });
+
+  const h = parseInt(location.hash.slice(1), 10);
+  if (h >= 1 && h <= BOOK) pos = h + 2; else pos = 0;
+  layout();
+})();
+</script>
+</body>
+</html>
